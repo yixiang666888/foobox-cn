@@ -1,4 +1,4 @@
-﻿//foobox https://github.com/dream7180, jsspm http://br3tt.deviantart.com
+//foobox https://github.com/dream7180, jsspm http://br3tt.deviantart.com
 window.DefinePanel('JS Smooth Playlist Manager', {author: 'Br3tt, Asion, dreamawake, always_beta(cn)', version: '2026', features: {drag_n_drop: true} });
 include(fb.ProfilePath + 'foobox\\js_common\\getconfig.js');
 include(fb.ProfilePath + 'foobox\\js_common\\common.js');
@@ -116,6 +116,7 @@ function toggleGroupCollapse(groupRow) {
 		scroll = check_scroll(scroll);
 	}
 	scroll_ = scroll;
+	scroll_vel = 0;
 	brw.scrollbar.updateScrollbar();
 	brw.repaint();
 }
@@ -231,6 +232,8 @@ var g_first_populate_launched = false;
 var repaintforced = false, repaint_main = true, repaint_main1 = true, repaint_main2 = true;
 var window_visible = false;
 var scroll_ = 0, scroll = 0, scroll_prev = 0;
+// 平滑滚动速度状态：scroll_vel 为实际绘制位置的速度（px/s），由二阶弹簧更新
+var scroll_vel = 0, scroll_last_tick = 0;
 var g_start_ = 0, g_end_ = 0;
 var radiom3u = [], radioname = [];
 
@@ -238,8 +241,10 @@ var ppt = {
 	defaultRowHeight: cfg_map.LineHeight,
 	rowHeight: 0,
 	rowScrollStep: cfg_map.ScrollStep,
-	scrollSmoothness: 2.0,
-	refreshRate: 20,
+	// 平滑滚动：临界阻尼二阶弹簧的时间常数（ms）。滚轮/翻页用 100ms 形成先加速后减速的长尾，
+	// 拖拽时改用 28ms 跟手；refreshRate 请求 4ms，并用 Date.now() 实测帧间隔（钳制 1~20ms）
+	scrollTau: 100,
+	refreshRate: 4,
 	showFilter: window.GetProperty("_DISPLAY: Show Filter", true),
 	lockReservedPlaylist: window.GetProperty("_PROPERTY: Lock Reserved Playlist", false),
 	SearchBarHeight: 28,
@@ -1003,7 +1008,7 @@ var oBrowser = function() {
 		scroll = Math.round(scroll / ppt.rowHeight) * ppt.rowHeight;
 		scroll = check_scroll(scroll);
 		scroll_ = scroll;
-
+		scroll_vel = 0;
 		// scrollbar update       
 		this.scrollbar.updateScrollbar();
 	};
@@ -1153,7 +1158,7 @@ var oBrowser = function() {
 			var start_ = 0;
 			var end_ = this.rowsCount - 1;
 		} else {
-			if (scroll_ < 0) scroll_ = scroll;
+			if (scroll_ < 0) { scroll_ = scroll; scroll_vel = 0; }
 			var start_ = Math.round(scroll_ / ppt.rowHeight + 0.4);
 			var end_ = start_ + this.totalRows;
 			// check boundaries
@@ -1171,6 +1176,7 @@ var oBrowser = function() {
 		if (this.activeRow >= this.rows.length) this.activeRow = this.rows.length - 1;
 		if (this.activeRow < -1) this.activeRow = -1;
 		if (reset_scroll) scroll = scroll_ = 0;
+		if (reset_scroll) scroll_vel = 0;
 		this.scrollbar.updateScrollbar();
 		if(repaint_now) this.repaint();
 	};
@@ -1986,14 +1992,28 @@ var oBrowser = function() {
 			repaint_main2 = !repaint_main1;
 			repaint_1 = true;
 		};
-
-		scroll = check_scroll(scroll);
-		if (Math.abs(scroll - scroll_) >= 1) {
-			scroll_ += (scroll - scroll_) / ppt.scrollSmoothness;
+			// 用真实帧间隔 dt 计算弹簧，避免 SetInterval 实际粒度与 refreshRate 不一致时出现段落感
+			var now_ = Date.now();
+			var dt_ = scroll_last_tick ? now_ - scroll_last_tick : ppt.refreshRate;
+			scroll_last_tick = now_;
+			if (dt_ < 1) dt_ = 1; else if (dt_ > 20) dt_ = 20;
+			scroll = check_scroll(scroll);
+			if (Math.abs(scroll - scroll_) >= 0.35 || Math.abs(scroll_vel) > 1) {
+				// 临界阻尼二阶弹簧：速度连续，先加速后减速，无过冲；连续滚轮时速度不跳变
+				var diff_ = scroll - scroll_;
+				var omega = 1000 / (cTouch.down ? 28 : ppt.scrollTau);
+				var dt_s = dt_ / 1000;
+				scroll_vel += (omega * omega * diff_ - 2 * omega * scroll_vel) * dt_s;
+				scroll_ += scroll_vel * dt_s;
+				// 穿过目标，或剩余 <0.35px 且速度很低时吸附，避免尾部爬行
+				if ((diff_ > 0 && scroll_ > scroll) || (diff_ < 0 && scroll_ < scroll) ||
+				    (Math.abs(scroll - scroll_) < 0.35 && Math.abs(scroll_vel) < 25)) {
+				    scroll_ = scroll; scroll_vel = 0;
+				};
 			repaint_1 = true;
 			isScrolling = true;
-			//
-			if (scroll_prev != scroll) brw.scrollbar.updateScrollbar();
+			// 每帧更新滑块：滑块用实际位置 scroll_（见 JScomponents.setCursorY），与内容同步平滑
+			brw.scrollbar.updateScrollbar();
 		}
 		else {
 			if (isScrolling) {
