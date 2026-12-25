@@ -499,13 +499,13 @@ oItem = function(playlist, row_index, type, handle, track_index, group_index, tr
 			// Draw cover art
 			// ==============
 			if (cover.w > 0) {
-				if (this.row_index == 0 && this.track_index_in_group > 0 && this.track_index_in_group <= Math.ceil(cover.h / cTrack.height)) {
+				if (p.list.items[0] === this && this.track_index_in_group > 0 && this.track_index_in_group <= Math.ceil(cover.h / cTrack.height)) {
 					var cover_draw_delta = this.track_index_in_group * cTrack.height;
 				}
 				else {
 					var cover_draw_delta = 0;
 				};
-				if ((this.track_index_in_group == 0 || (this.row_index == 0 && cover_draw_delta > 0))) {
+				if ((this.track_index_in_group == 0 || (p.list.items[0] === this && cover_draw_delta > 0))) {
 					// cover bg
 					var cv_x = Math.floor(this.x);
 					var cv_y = Math.floor(this.y - cover_draw_delta);
@@ -1839,11 +1839,23 @@ oList = function(object_name, playlist) {
 		// Draw items (tracks and group headers)
 		var fin = this.items.length;
 		if(fin){
+			var list_top = this.y;
+			var list_bottom = this.y + this.h;
+			var cover_pad = p.headerBar.columns[0].w > 0 ? p.headerBar.columns[0].w : 0;
+			var grp_cover_pad = cGroup.expanded_height > 1 ? cGroup.expanded_height * cTrack.height : 0;
+			width = this.w - cScrollBar.width;
 			for (var i = 0; i < fin; i++) {
-				item_h = this.items[i].heightInRow * cTrack.height;
-				width = this.w - cScrollBar.width;
-				this.items[i].draw(gr, this.x, row_top_y, width, item_h);
-				row_top_y += item_h - (this.items[i].groupRowDelta * cTrack.height);
+				var item = this.items[i];
+				item_h = item.heightInRow * cTrack.height;
+				var group_delta = item.groupRowDelta * cTrack.height;
+				var max_h = item_h;
+				if (item.type == 0 && cover_pad > 0 && (item.track_index_in_group == 0 || i == 0)) max_h = Math.max(max_h, cover_pad);
+				else if (item.type == 1 && grp_cover_pad > 0) max_h = Math.max(max_h, grp_cover_pad);
+				var draw_top = row_top_y - group_delta;
+				if (draw_top + max_h >= list_top && draw_top <= list_bottom) {
+					item.draw(gr, this.x, row_top_y, width, item_h);
+				};
+				row_top_y += item_h - group_delta;
 			};
 
 			if (g_dragndrop_status && g_dragndrop_bottom) {

@@ -116,9 +116,12 @@ oScrollbar = function( /*themed*/ ) {
 					g_mouse_wheel_timer = window.SetTimeout(function() {
 						p.list.setItems(false);
 						full_repaint();
+						repaint_main1 = repaint_main2;
+						repaint_main2 = !repaint_main1;
+						window.Repaint();
 						g_mouse_wheel_timer && window.ClearTimeout(g_mouse_wheel_timer);
 						g_mouse_wheel_timer = false;
-					}, 30);
+					}, properties.scroll_refresh_rate);
 				};
 			};
 			break;
@@ -309,9 +312,12 @@ oScrollBar = function(id, object_name, x, y, w, h, total_items, item_height, off
 					cScrollBar.timer_repaint = window.SetTimeout(function() {
 						//this.parentRepaint();
 						full_repaint();
+						repaint_main1 = repaint_main2;
+						repaint_main2 = !repaint_main1;
+						window.Repaint();
 						window.ClearTimeout(cScrollBar.timer_repaint);
 						cScrollBar.timer_repaint = false;
-					}, 32);
+					}, properties.scroll_refresh_rate);
 				};
 			};
 			break;

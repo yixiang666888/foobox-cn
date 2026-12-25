@@ -319,9 +319,10 @@ function cancel_scroll_for_layout() {
 // 这样列表可以连续地从旧位置滑到新位置，而不是先跳几行再补一格动画。
 function update_smooth_scroll_window() {
 	var row_h = cTrack.height;
-	var anchor = Math.min(cList.scroll_anchor, cList.scroll_target_row);
+	if (row_h <= 0) return;
+	var anchor = Math.floor(Math.min(cList.scroll_pos / row_h, cList.scroll_target_row));
 	if (anchor < 0) anchor = 0;
-	var last_row = Math.ceil((cList.scroll_pos + p.list.h) / row_h) + 1;
+	var last_row = Math.ceil((Math.max(cList.scroll_pos, cList.scroll_target_row * row_h) + p.list.h) / row_h) + 1;
 	var target_end = cList.scroll_target_row + p.list.totalRowToLoad + 1;
 	if (last_row < target_end) last_row = target_end;
 	if (last_row > p.list.totalRows) last_row = p.list.totalRows;
