@@ -15,13 +15,18 @@ oScrollbar = function( /*themed*/ ) {
 		if (totalRows > 0 && totalRows > totalRowVisible && this.w > 2) {
 			this.cursorWidth = this.w;
 			// calc cursor height
-			this.cursorHeight = Math.round((totalRowVisible / totalRows) * this.area_h);
-			if (this.cursorHeight < properties.cursor_min) this.cursorHeight = properties.cursor_min;
-			if (this.cursorHeight > properties.cursor_max) this.cursorHeight = properties.cursor_max;
+			var cursor_h = Math.round((totalRowVisible / totalRows) * this.area_h);
+			if (cursor_h < properties.cursor_min) cursor_h = properties.cursor_min;
+			if (cursor_h > properties.cursor_max) cursor_h = properties.cursor_max;
+			// 平滑滚动每帧都会调用 setCursor；只有尺寸/颜色改变时才重建三张滑块位图。
+			if (!this.cursorImage_normal || cursor_h != this.cursorHeight ||
+				this.cursorWidth != this._cursorImageWidth || g_scroll_color != this._cursorImageColor) {
+				this.cursorHeight = cursor_h;
+				this.setCursorButton();
+			};
 			// cursor pos
 			var ratio = offset / (totalRows - totalRowVisible);
 			this.cursorPos = this.area_y + Math.round((this.area_h - this.cursorHeight) * ratio);
-			this.setCursorButton();
 		};
 	};
 
@@ -46,6 +51,8 @@ oScrollbar = function( /*themed*/ ) {
 
 		// create/refresh cursor Button in buttons array
 		this.buttons = new button(this.cursorImage_normal, this.cursorImage_hover, this.cursorImage_down);
+		this._cursorImageWidth = this.cursorWidth;
+		this._cursorImageColor = g_scroll_color;
 	};
 
 	this.setSize = function(x, y, w, h) {

@@ -100,6 +100,9 @@ var properties = {
 	cursor_min: 25,
 	cursor_max: 110,
 	repaint_rate: 20,
+	// 平滑滚动使用独立的 4ms 动画定时器；主界面的常规重绘仍保持 20ms。
+	scroll_tau: 50,
+	scroll_refresh_rate: 4,
 	max_columns: 24,
 	max_patterns: 25
 };
@@ -258,6 +261,15 @@ var cList = {
 	scroll_direction: 1,
 	scroll_step: Math.floor(cTrack.height / 3),
 	scroll_div: 2,
+	// 以像素为单位的位置/速度，目标仍以列表行计，兼容分组行、折叠和滚动条。
+	scroll_pos: 0,
+	scroll_vel: 0,
+	scroll_last_tick: 0,
+	scroll_target_row: 0,
+	scroll_anchor: 0,
+	scroll_items_end: 0,
+	scroll_rebuilding: false,
+	wheel_pending: 0,
 	borderWidth: 2,
 	borderWidth_half: 1,
 	beam_timer: false,
@@ -288,28 +300,107 @@ var columns = {
 
 // Smoother scrolling in playlist
 
-function set_scroll_delta() {
-	var maxOffset = (p.list.totalRows > p.list.totalRowVisible ? p.list.totalRows - p.list.totalRowVisible : 0);
-	if (p.list.offset > 0 && p.list.offset < maxOffset) {
-		if (!cList.scroll_timer) {
-			cList.scroll_delta = cTrack.height;
-			if (!(cList.scroll_direction > 0 && p.list.offset == 0) && !(cList.scroll_direction < 0 && p.list.offset >= p.list.totalRows - p.list.totalRowVisible)) {
-				cList.scroll_timer = window.SetInterval(function() {
-					cList.scroll_step = Math.round(cList.scroll_delta / cList.scroll_div);
-					cList.scroll_delta -= cList.scroll_step;
-					if (cList.scroll_delta <= 1) {
-						window.ClearInterval(cList.scroll_timer);
-						cList.scroll_timer = false;
-						cList.scroll_delta = 0;
-					};
-					full_repaint();
-				}, 30);
-			};
-		}
-		else {
-			cList.scroll_delta = cTrack.height;
-		};
+// 外部更新 offset（切换播放列表、聚焦、尺寸变化等）时，立即回到目标位置。
+function cancel_scroll_for_layout() {
+	if (cList.scroll_timer) {
+		window.ClearInterval(cList.scroll_timer);
+		cList.scroll_timer = false;
 	};
+	cList.scroll_vel = 0;
+	cList.scroll_last_tick = 0;
+	if (!p.list) return;
+	cList.scroll_target_row = p.list.offset;
+	cList.scroll_anchor = p.list.offset;
+	cList.scroll_pos = p.list.offset * cTrack.height;
+	full_repaint();
+};
+
+// 动画期间从较早的行开始装载，覆盖“当前可见窗口”和“目标窗口”的并集，
+// 这样列表可以连续地从旧位置滑到新位置，而不是先跳几行再补一格动画。
+function update_smooth_scroll_window() {
+	var row_h = cTrack.height;
+	var anchor = Math.min(cList.scroll_anchor, cList.scroll_target_row);
+	if (anchor < 0) anchor = 0;
+	var last_row = Math.ceil((cList.scroll_pos + p.list.h) / row_h) + 1;
+	var target_end = cList.scroll_target_row + p.list.totalRowToLoad + 1;
+	if (last_row < target_end) last_row = target_end;
+	if (last_row > p.list.totalRows) last_row = p.list.totalRows;
+	if (last_row <= anchor) last_row = Math.min(p.list.totalRows, anchor + 1);
+	cList.scroll_anchor = anchor;
+	cList.scroll_items_end = last_row;
+	cList.scroll_rebuilding = true;
+	p.list.setItems(false);
+	cList.scroll_rebuilding = false;
+};
+
+// 临界阻尼弹簧解析解：连续推进到当前目标，位置和速度都跨帧连续。
+function smooth_scroll_tick() {
+	if (!p.list || !properties.smoothscrolling) {
+		cancel_scroll_for_layout();
+		window.Repaint();
+		return;
+	};
+	var now = Date.now();
+	var dt = cList.scroll_last_tick ? (now - cList.scroll_last_tick) : properties.scroll_refresh_rate;
+	cList.scroll_last_tick = now;
+	if (dt < 1) dt = 1; else if (dt > 100) dt = 100;
+	var target_pos = cList.scroll_target_row * cTrack.height;
+	var omega = 1000 / (cTouch.down ? 28 : properties.scroll_tau);
+	var step = fbSpringStep(cList.scroll_pos, target_pos, cList.scroll_vel, omega, dt / 1000);
+	cList.scroll_pos = step.position;
+	cList.scroll_vel = step.velocity;
+	if (step.done) {
+		window.ClearInterval(cList.scroll_timer);
+		cList.scroll_timer = false;
+		cList.scroll_last_tick = 0;
+		cList.scroll_vel = 0;
+		cList.scroll_pos = target_pos;
+		cList.scroll_anchor = cList.scroll_target_row;
+		p.list.setItems(false);
+	};
+	// 用实际绘制位置更新滑块，而不是让它提前跳到目标行。
+	p.scrollbar.setCursor(p.list.totalRowVisible, p.list.totalRows, cList.scroll_pos / cTrack.height);
+	full_repaint();
+	// 动画期间直接提交重绘，不等待 g_timer 的 20ms 常规刷新。
+	repaint_main1 = repaint_main2;
+	repaint_main2 = !repaint_main1;
+	window.Repaint();
+};
+
+function set_scroll_delta(delta, scrollstep) {
+	var maxOffset = (p.list.totalRows > p.list.totalRowVisible ? p.list.totalRows - p.list.totalRowVisible : 0);
+	if (maxOffset <= 0) return false;
+	if (!cList.scroll_timer) {
+		cList.scroll_pos = p.list.offset * cTrack.height;
+		cList.scroll_anchor = p.list.offset;
+		cList.scroll_target_row = p.list.offset;
+		cList.scroll_vel = 0;
+		cList.scroll_last_tick = 0;
+	};
+	var previous_target = cList.scroll_target_row;
+	var direction = delta < 0 ? 1 : -1;
+	var amount = direction * scrollstep * Math.max(1, Math.abs(delta));
+	var target = cList.scroll_target_row + amount;
+	if (target < 0) target = 0;
+	if (target > maxOffset) target = maxOffset;
+	if (!cList.scroll_timer && target == p.list.offset) return false;
+	cList.scroll_target_row = target;
+	// offset 始终是逻辑目标值，供焦点、边界检测和其他面板逻辑使用。
+	p.list.offset = target;
+	if (target != previous_target) {
+		// 每次新输入立即给足朝向目标的初速度，不再等待弹簧从 0 加速。
+		var omega = 1000 / (cTouch.down ? 28 : properties.scroll_tau);
+		cList.scroll_vel = fbSpringKick(cList.scroll_pos, target * cTrack.height, omega);
+	};
+	update_smooth_scroll_window();
+	p.scrollbar.setCursor(p.list.totalRowVisible, p.list.totalRows, cList.scroll_pos / cTrack.height);
+	if (!cList.scroll_timer) {
+		cList.scroll_timer = window.SetInterval(smooth_scroll_tick, properties.scroll_refresh_rate);
+		// 不等 4ms 动画定时器的第一次回调，输入当刻就推进并提交一帧。
+		cList.scroll_last_tick = Date.now() - properties.scroll_refresh_rate;
+		smooth_scroll_tick();
+	};
+	return true;
 };
 
 // ============================================================
@@ -689,6 +780,7 @@ function resize_panels() {
 		cRow.playlist_h = cRow.default_playlist_h;
 	};
 	cTrack.height = z(cRow.playlist_h);
+	if (cList.scroll_timer) cancel_scroll_for_layout();
 	var list_h = wh - cHeaderBar.height - cHeaderBar.borderWidth;
 	// set Size of Header Bar
 	if (p.headerBar) {
@@ -810,6 +902,21 @@ function on_size() {
 
 function on_paint(gr) {
 	if (!ww) return true;
+	if (p.list) {
+		if (cList.scroll_timer && p.list.offset != cList.scroll_target_row) {
+			// 动画进行时被滚动条拖拽或其他代码直接改了 offset：丢弃旧动画并重建标准窗口。
+			cancel_scroll_for_layout();
+			p.list.setItems(false);
+			p.scrollbar.setCursor(p.list.totalRowVisible, p.list.totalRows, p.list.offset);
+		}
+		else if (!cList.scroll_timer && typeof(p.list.offset) == "number") {
+			cList.scroll_target_row = p.list.offset;
+			cList.scroll_anchor = p.list.offset;
+			cList.scroll_pos = p.list.offset * cTrack.height;
+			cList.scroll_vel = 0;
+			cList.scroll_last_tick = 0;
+		};
+	};
 	if (!cSettings.visible) {
 		gr.FillSolidRect(0, p.list.y, ww, wh - p.list.y, g_color_normal_bg);
 		// List
@@ -1213,9 +1320,10 @@ function on_mouse_move(x, y) {
 	mouse_y = y;
 };
 
-function on_mouse_wheel(delta) {
+function on_mouse_wheel(delta, repeat) {
 		// check settings
 	if (cSettings.visible) {
+		cList.wheel_pending = 0;
 		p.settings.on_mouse("wheel", mouse_x, mouse_y, delta);
 		if (cSettings.wheel_timer) {
 			window.ClearTimeout(cSettings.wheel_timer);
@@ -1275,16 +1383,20 @@ function on_mouse_wheel(delta) {
 		reset_cover_timers();
 
 		if (p.list.ishover || cScrollBar.timerID1 || cList.repaint_timer) {
+			var wheel_dir = delta > 0 ? 1 : -1;
+			if (repeat) cList.wheel_pending = wheel_dir;
+			else cList.wheel_pending += wheel_dir;
 			// timer to tell to other functions (on cover load asynch done, ...) that a repaint is already running
 			if (!g_mouse_wheel_timer) {
 				// set scroll speed / mouse y offset from panel limits
+				var scroll_speed_ms = 0;
 				if (mouse_y < p.list.y) {
 					var s = Math.abs(mouse_y - p.list.y);
 					var h = Math.ceil(cTrack.height / 2);
 					if (s > h) s = h;
 					var t = h - s + 1;
 					var r = Math.round(500 / h);
-					var scroll_speed_ms = ((t * r) < 10 ? 10 : (t * r));
+					scroll_speed_ms = ((t * r) < 10 ? 10 : (t * r));
 				}
 				else if (mouse_y > p.list.y + p.list.h) {
 					var s = Math.abs(mouse_y - (p.list.y + p.list.h));
@@ -1292,17 +1404,27 @@ function on_mouse_wheel(delta) {
 					if (s > h) s = h;
 					var t = h - s + 1;
 					var r = Math.round(500 / h);
-					var scroll_speed_ms = ((t * r) < 10 ? 10 : (t * r));
+					scroll_speed_ms = ((t * r) < 10 ? 10 : (t * r));
 				}
 				else {
-					scroll_speed_ms = 20;
+					// 鼠标在列表内：普通滚轮立即提交，不要再等旧的 20ms 冷却。
+					// 拖拽自动滚动仍保留 20ms 节流，避免合成事件过度加速。
+					scroll_speed_ms = repeat ? 20 : 0;
 				};
-					//
-				g_mouse_wheel_timer = window.SetTimeout(function() {
-					p.list.scrollItems(delta, properties.enableTouchControl ? cList.touchstep : cList.scrollstep);
-					g_mouse_wheel_timer && window.ClearTimeout(g_mouse_wheel_timer);
-					g_mouse_wheel_timer = false;
-				}, scroll_speed_ms);
+				if (scroll_speed_ms <= 0) {
+					var wheel_steps = cList.wheel_pending;
+					cList.wheel_pending = 0;
+					if (wheel_steps) p.list.scrollItems(wheel_steps, properties.enableTouchControl ? cList.touchstep : cList.scrollstep);
+				}
+				else {
+					g_mouse_wheel_timer = window.SetTimeout(function() {
+						var wheel_steps = cList.wheel_pending;
+						cList.wheel_pending = 0;
+						if (wheel_steps) p.list.scrollItems(wheel_steps, properties.enableTouchControl ? cList.touchstep : cList.scrollstep);
+						g_mouse_wheel_timer && window.ClearTimeout(g_mouse_wheel_timer);
+						g_mouse_wheel_timer = false;
+					}, scroll_speed_ms);
+				};
 			};
 		};
 	};
@@ -2525,7 +2647,7 @@ function on_drag_over(action, x, y, mask) {
 				p.list.buttonclicked = true;
 				if (!cScrollBar.timerID1) {
 					cScrollBar.timerID1 = window.SetInterval(function() {
-					on_mouse_wheel(1);
+					on_mouse_wheel(1, true);
 					}, 30);
 				};
 			} else {
@@ -2558,7 +2680,7 @@ function on_drag_over(action, x, y, mask) {
 					p.list.buttonclicked = true;
 					if (!cScrollBar.timerID1) {
 						cScrollBar.timerID1 = window.SetInterval(function() {
-						on_mouse_wheel(-1);
+						on_mouse_wheel(-1, true);
 						}, 30);
 					};
 				}
@@ -2797,6 +2919,10 @@ function get_covercahe_config(){
 function on_script_unload() {
 	g_timer && window.ClearInterval(g_timer);
 	g_timer = false;
+	cList.scroll_timer && window.ClearInterval(cList.scroll_timer);
+	cList.scroll_timer = false;
+	g_mouse_wheel_timer && window.ClearTimeout(g_mouse_wheel_timer);
+	g_mouse_wheel_timer = false;
 	if (cover_worker) {
 		cover_worker.terminate();
 		cover_worker = null;

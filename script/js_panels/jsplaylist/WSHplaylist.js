@@ -125,6 +125,8 @@ oItem = function(playlist, row_index, type, handle, track_index, group_index, tr
 	this.tracktype = TrackType(this.metadb.RawPath.substring(0, 4));
 	this.l_rating = 0;
 	this.l_mood = 0;
+	// 仅在滚动动画期间缓存的 TitleFormat 求值结果（动画结束重建 items 时自然释放）。
+	this._scrollTF = {};
 
 	this.setGroupMeta = function() {
 		if (this.type == 1) {
@@ -316,7 +318,14 @@ oItem = function(playlist, row_index, type, handle, track_index, group_index, tr
 						if (!has_dynamic_tf(tf_raw)) {
 							// 静态模板直接复用已编译的 TitleFormat
 							var tf1_obj = tf_cached(tf_raw);
-							tf1 = _playing_idx ? tf1_obj.Eval(true) : tf1_obj.EvalWithMetadb(this.metadb);
+							if (cList.scroll_timer) {
+								var tf1_key = "static:" + (_playing_idx ? "now:" : "row:") + tf_raw;
+								if (!Object.prototype.hasOwnProperty.call(this._scrollTF, tf1_key)) {
+									this._scrollTF[tf1_key] = _playing_idx ? tf1_obj.Eval(true) : tf1_obj.EvalWithMetadb(this.metadb);
+								};
+								tf1 = this._scrollTF[tf1_key];
+							}
+							else tf1 = _playing_idx ? tf1_obj.Eval(true) : tf1_obj.EvalWithMetadb(this.metadb);
 						}
 						else {
 							var tf_prep = tf_raw;
@@ -333,7 +342,14 @@ oItem = function(playlist, row_index, type, handle, track_index, group_index, tr
 								tf_prep = replaceAll(tf_prep, "%isplaying%", "$greater(0,1)");
 							};
 							// Evaluate TF field after parsing
-							if (eval_play) {
+							if (cList.scroll_timer) {
+								var tf1_key = "dynamic:" + (eval_play ? "now:" : "row:") + tf_prep;
+								if (!Object.prototype.hasOwnProperty.call(this._scrollTF, tf1_key)) {
+									this._scrollTF[tf1_key] = eval_play ? fb.TitleFormat(tf_prep).Eval(true) : fb.TitleFormat(tf_prep).EvalWithMetadb(this.metadb);
+								};
+								tf1 = this._scrollTF[tf1_key];
+							}
+							else if (eval_play) {
 								tf1 = fb.TitleFormat(tf_prep).Eval(true);
 							}
 							else {
@@ -353,7 +369,14 @@ oItem = function(playlist, row_index, type, handle, track_index, group_index, tr
 						if (tf2_raw != "null") {
 							if (!has_dynamic_tf(tf2_raw)) {
 								var tf2_obj = tf_cached(tf2_raw);
-								tf2 = _playing_idx ? tf2_obj.Eval(true) : tf2_obj.EvalWithMetadb(this.metadb);
+								if (cList.scroll_timer) {
+									var tf2_key = "static:" + (_playing_idx ? "now:" : "row:") + tf2_raw;
+									if (!Object.prototype.hasOwnProperty.call(this._scrollTF, tf2_key)) {
+										this._scrollTF[tf2_key] = _playing_idx ? tf2_obj.Eval(true) : tf2_obj.EvalWithMetadb(this.metadb);
+									};
+									tf2 = this._scrollTF[tf2_key];
+								}
+								else tf2 = _playing_idx ? tf2_obj.Eval(true) : tf2_obj.EvalWithMetadb(this.metadb);
 							}
 							else {
 								var tf2_prep = tf2_raw;
@@ -370,7 +393,14 @@ oItem = function(playlist, row_index, type, handle, track_index, group_index, tr
 									tf2_prep = replaceAll(tf2_prep, "%isplaying%", "$greater(0,1)");
 								};
 								// Evaluate TF field after parsing
-								if (eval_play) {
+								if (cList.scroll_timer) {
+									var tf2_key = "dynamic:" + (eval_play ? "now:" : "row:") + tf2_prep;
+									if (!Object.prototype.hasOwnProperty.call(this._scrollTF, tf2_key)) {
+										this._scrollTF[tf2_key] = eval_play ? fb.TitleFormat(tf2_prep).Eval(true) : fb.TitleFormat(tf2_prep).EvalWithMetadb(this.metadb);
+									};
+									tf2 = this._scrollTF[tf2_key];
+								}
+								else if (eval_play) {
 									tf2 = fb.TitleFormat(tf2_prep).Eval(true);
 								}
 								else {
@@ -1686,75 +1716,85 @@ oList = function(object_name, playlist) {
 
 	this.scrollItems = function(delta, scrollstep) {
 		cList.scroll_direction = (delta < 0 ? -1 : 1);
+		if (properties.smoothscrolling) {
+			set_scroll_delta(delta, scrollstep);
+			if (!p.list.drawRectSel) full_repaint();
+			return;
+		};
+		if (cList.scroll_timer) cancel_scroll_for_layout();
+		var steps = Math.max(1, Math.abs(delta));
 		if (delta > 0) { // scroll up
-			this.offset -= scrollstep;
+			this.offset -= scrollstep * steps;
 			if (this.offset < 0) this.offset = 0;
 		}
 		else { // scroll down
-			this.offset += scrollstep;
+			this.offset += scrollstep * steps;
 			if (this.offset > this.totalRows - this.totalRowVisible) {
 				this.offset = this.totalRows - this.totalRowVisible;
 			};
 			if (this.offset < 0) this.offset = 0;
 		};
+		cList.scroll_pos = this.offset * cTrack.height;
+		cList.scroll_anchor = this.offset;
+		cList.scroll_target_row = this.offset;
+		cList.scroll_vel = 0;
+		cList.scroll_last_tick = 0;
 		this.setItems(false);
 		p.scrollbar.setCursor(p.list.totalRowVisible, p.list.totalRows, p.list.offset);
-		if (properties.smoothscrolling) set_scroll_delta();
 		if (!p.list.drawRectSel) full_repaint();
 	};
 
 	this.setItems = function(forceFocus) {
+		if (cList.scroll_timer && !cList.scroll_rebuilding) cancel_scroll_for_layout();
 		InfoPane.metadb = null;
 		InfoPane.ItemReset = true;
 		InfoPane.show = false;
 		var track_index_in_group = 0;
 		var row_index = 0;
+		var rows_from = 0;
+		var rows_to = 0;
 		if (this.totalRows > this.totalRowVisible) {
 			if(!forceFocus) {
 				if (typeof(this.offset) == "undefined") this.getStartOffsetFromFocusId();
-				var i = this.offset;
+				rows_from = this.offset;
 			} else if (forceFocus == 2) var i = this.getStartOffsetFromMid();
 			else var i = this.getStartOffsetFromFocusId();
+			if (forceFocus) rows_from = i;
 			if (this.totalRows - this.offset <= this.totalRowVisible) {
 				var total_rows_to_draw = this.totalRows < this.totalRowVisible ? this.totalRows : this.totalRowVisible;
 			}
 			else {
 				var total_rows_to_draw = this.totalRows < this.totalRowToLoad ? this.totalRows : this.totalRowToLoad;
 			};
-
-			this.items.splice(0, this.items.length);
-			while (i < this.offset + total_rows_to_draw) {
-				this.getTrackId(i);
-				if (this.s_groupheader_line_id >= 0) { // group header
-					this.items.push(new oItem(this.playlist, row_index, 1, this.handleList[this.s_track_id], this.s_track_id, this.s_group_id, 0, this.s_group_height, this.s_groupheader_line_id, this.groups[this.s_group_id], 0));
-					i += this.s_group_height - this.s_groupheader_line_id;
-					row_index += this.s_group_height - this.s_groupheader_line_id;
-				}
-				else { // track row
-					track_index_in_group = this.s_track_id - this.groups[this.s_group_id].start + this.s_delta;
-					this.items.push(new oItem(this.playlist, row_index, 0, this.handleList[this.s_track_id], this.s_track_id, this.s_group_id, track_index_in_group, 1, 0, null, this.s_delta));
-					i++;
-					row_index++;
-				};
-			};
+			rows_to = this.offset + total_rows_to_draw;
 		}
 		else {
 			this.offset = 0;
-			var i = 0; // offset = 0
-			this.items.splice(0, this.items.length);
-			while (i < this.totalRows) {
-				this.getTrackId(i);
-				if (this.s_groupheader_line_id >= 0) { // group header
-					this.items.push(new oItem(this.playlist, row_index, 1, this.handleList[this.s_track_id], this.s_track_id, this.s_group_id, 0, this.s_group_height, this.s_groupheader_line_id, this.groups[this.s_group_id], 0));
-					i += this.s_group_height - this.s_groupheader_line_id;
-					row_index += this.s_group_height - this.s_groupheader_line_id;
-				}
-				else { // track row
-					track_index_in_group = this.s_track_id - this.groups[this.s_group_id].start + this.s_delta;
-					this.items.push(new oItem(this.playlist, row_index, 0, this.handleList[this.s_track_id], this.s_track_id, this.s_group_id, track_index_in_group, 1, 0, null, this.s_delta));
-					i++;
-					row_index++;
-				};
+			rows_from = 0;
+			rows_to = this.totalRows;
+		};
+		// 动画装载的是当前位置到目标位置之间所有行的并集。
+		if (cList.scroll_rebuilding) {
+			rows_from = cList.scroll_anchor;
+			rows_to = cList.scroll_items_end;
+		};
+		// row_index 仍以逻辑目标窗口的首行为 0；并集里多装载的上方行用负值，
+		// 保持封面分组、信息面板等既有逻辑的解释不变。
+		row_index = rows_from - this.offset;
+		var i = rows_from;
+		this.items.splice(0, this.items.length);
+		while (i < rows_to) {
+			this.getTrackId(i);
+			if (this.s_groupheader_line_id >= 0) { // group header
+				this.items.push(new oItem(this.playlist, row_index, 1, this.handleList[this.s_track_id], this.s_track_id, this.s_group_id, 0, this.s_group_height, this.s_groupheader_line_id, this.groups[this.s_group_id], 0));
+				i += this.s_group_height - this.s_groupheader_line_id;
+				row_index += this.s_group_height - this.s_groupheader_line_id;
+			}
+			else { // track row
+				track_index_in_group = this.s_track_id - this.groups[this.s_group_id].start + this.s_delta;
+				this.items.push(new oItem(this.playlist, row_index, 0, this.handleList[this.s_track_id], this.s_track_id, this.s_group_id, track_index_in_group, 1, 0, null, this.s_delta));
+				i++;
+				row_index++;
 			};
 		};
 		this.preload_cover_window();
@@ -1788,13 +1828,8 @@ oList = function(object_name, playlist) {
 
 	this.draw = function(gr) {
 		var item_h = 0;
-
-		if (cList.scroll_timer) {
-			var row_top_y = this.y - (cList.scroll_delta * cList.scroll_direction);
-		}
-		else {
-			var row_top_y = this.y;
-		};
+		// 以实际像素位置绘制；动画期间 items 从 scroll_anchor 行开始覆盖整个过渡区间。
+		var row_top_y = this.y - (cList.scroll_pos - cList.scroll_anchor * cTrack.height);
 		var width = 0;
 
 		if (fb.IsPlaying && plman.PlayingPlaylist == this.playlist) {

@@ -228,3 +228,41 @@ var g_drop_effect = {
     link: 4,
     scroll: 0x80000000
 };
+
+// 临界阻尼弹簧解析解（单位：位置px、速度px/s、omega 1/s、dt 秒）。
+// 不依赖固定帧率；返回值是复用对象，调用后应立即读取。
+var g_fbSpringStep = { position: 0, velocity: 0, done: false };
+function fbSpringStep(position, target, velocity, omega, dt) {
+	var x = position - target;
+	var c = velocity + omega * x;
+	var decay = Math.exp(-omega * dt);
+	var nextX = (x + c * dt) * decay;
+	var nextV = (velocity - omega * c * dt) * decay;
+	// 最后 0.25px（速度低于 10px/s）直接吸附：肉眼不可见，但能避免指数尾段长期爬行。
+	var done = (x == 0 || (x > 0 && nextX <= 0) || (x < 0 && nextX >= 0) ||
+		(Math.abs(nextX) < 0.25 && Math.abs(nextV) < 10));
+	g_fbSpringStep.position = done ? target : target + nextX;
+	g_fbSpringStep.velocity = done ? 0 : nextV;
+	g_fbSpringStep.done = done;
+	return g_fbSpringStep;
+};
+
+// 跟手前馈：新输入到来时，让初速度与剩余距离匹配（v = omega * distance）。
+// 代入临界阻尼解析解后一次项抵消，起步第一帧就开始移动，同时保持无过冲的指数收尾。
+function fbSpringKick(position, target, omega) {
+	return omega * (target - position);
+};
+
+// 把逐帧重复的 TitleFormat 结果缓存到行对象上；标签改变时由面板清空缓存。
+function getCachedTitleFormat(row, key, tf) {
+	if (!row._tfCache) row._tfCache = {};
+	if (!Object.prototype.hasOwnProperty.call(row._tfCache, key)) {
+		row._tfCache[key] = fb.TitleFormat(tf).EvalWithMetadb(row.metadb);
+	};
+	return row._tfCache[key];
+};
+
+function clearCachedTitleFormats(rows) {
+	if (!rows) return;
+	for (var i = 0; i < rows.length; i++) rows[i]._tfCache = null;
+};

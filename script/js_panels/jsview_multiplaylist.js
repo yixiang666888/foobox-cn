@@ -1,4 +1,4 @@
-// foobox https://github.com/dream7180
+﻿// foobox https://github.com/dream7180
 window.DefinePanel('simple multi playlist viewer', {author: 'dreamawake'});
 include(fb.ProfilePath + 'foobox\\script\\js_common\\common.js');
 include(fb.ProfilePath + 'foobox\\script\\js_common\\JScommon.js');
@@ -47,8 +47,8 @@ ppt = {
 	defaultRowHeight: Number(commoncfg[1]),
 	rowHeight: 0,
 	rowScrollStep: Number(commoncfg[2]),
-	// 平滑滚动：临界阻尼二阶弹簧（滚轮 100ms、拖拽 28ms）；refreshRate 请求 4ms 并用 Date.now() 实测帧间隔（钳制 1~20ms）
-	scrollTau: 100,
+	// 平滑滚动：临界阻尼弹簧解析解（滚轮 50ms、拖拽 28ms）；按真实帧间隔计算
+	scrollTau: 50,
 	refreshRate: 4,
 	headerBarHeight: 28,
 	showGrid: window.GetProperty("_PROPERTY: Show Grid", true),
@@ -220,9 +220,9 @@ oBrowser = function(name) {
 					ay = Math.floor(this.y + (i * ah) - scroll_);
 					this.rows[i].x = ax;
 					this.rows[i].y = ay;
-					var txt_tracklen = fb.TitleFormat("%length%").EvalWithMetadb(this.rows[i].metadb);
+					var txt_tracklen = getCachedTitleFormat(this.rows[i], "length", "%length%");
 					var txt_tracklen_w = gr.CalcTextWidth(" " + txt_tracklen, g_font_track);
-					var txt_idx = this.show_tracknum ? fb.TitleFormat("$if2(%tracknumber%,)").EvalWithMetadb(this.rows[i].metadb) : this.rows[i].idx + 1;
+					var txt_idx = this.show_tracknum ? getCachedTitleFormat(this.rows[i], "tracknumber", "$if2(%tracknumber%,)") : this.rows[i].idx + 1;
 					if (ay > this.y - ppt.headerBarHeight - ah && ay < this.y + this.h) {
 						// row bg
 						if(ppt.showGrid) gr.DrawLine(ax, ay + ah, aw, ay + ah, 1, g_color_line);
@@ -247,7 +247,7 @@ oBrowser = function(name) {
 							else gr.GdiDrawText(txt_idx, g_font_track, track_color, ax + this.paddingLeft, ay, rh, ah, lc_txt);
 						};
 						if (i == this.focusRow) gr.FillSolidRect(ax, ay, 4, ah, g_color_highlight);
-						gr.GdiDrawText(fb.TitleFormat("%title%").EvalWithMetadb(this.rows[i].metadb), font, name_color, tx, ay, aw - tx - txt_tracklen_w - this.paddingRight - 5, ah, lc_txt);
+						gr.GdiDrawText(getCachedTitleFormat(this.rows[i], "title", "%title%"), font, name_color, tx, ay, aw - tx - txt_tracklen_w - this.paddingRight - 5, ah, lc_txt);
 						gr.GdiDrawText(txt_tracklen, g_font_track, track_color, ax + aw - txt_tracklen_w - this.paddingRight, ay, txt_tracklen_w, ah, rc_txt);
 					};
 				};
@@ -366,6 +366,7 @@ oBrowser = function(name) {
 	this.g_time = window.SetInterval(function() {
 		if (!window.IsVisible) {
 			window_visible = false;
+			scroll_last_tick = 0;
 			return;
 		};
 
@@ -388,32 +389,24 @@ oBrowser = function(name) {
 			var now_ = Date.now();
 			var dt_ = scroll_last_tick ? now_ - scroll_last_tick : ppt.refreshRate;
 			scroll_last_tick = now_;
-			if (dt_ < 1) dt_ = 1; else if (dt_ > 20) dt_ = 20;
+			if (dt_ < 1) dt_ = 1; else if (dt_ > 100) dt_ = 100;
 			scroll = check_scroll(scroll);
-			if (Math.abs(scroll - scroll_) >= 0.35 || Math.abs(scroll_vel) > 1) {
-				// 临界阻尼二阶弹簧：速度连续，先加速后减速，无过冲；连续滚轮时速度不跳变
-				var diff_ = scroll - scroll_;
+			if (Math.abs(scroll - scroll_) >= 0.001 || Math.abs(scroll_vel) >= 0.001) {
+				// 临界阻尼弹簧解析解：任意帧间隔下结果一致；越过目标时吸附，不产生回弹。
 				var omega = 1000 / (cTouch.down ? 28 : ppt.scrollTau);
-				var dt_s = dt_ / 1000;
-				scroll_vel += (omega * omega * diff_ - 2 * omega * scroll_vel) * dt_s;
-				scroll_ += scroll_vel * dt_s;
-				// 穿过目标，或剩余 <0.35px 且速度很低时吸附，避免尾部爬行
-				if ((diff_ > 0 && scroll_ > scroll) || (diff_ < 0 && scroll_ < scroll) ||
-				    (Math.abs(scroll - scroll_) < 0.35 && Math.abs(scroll_vel) < 25)) {
-				    scroll_ = scroll; scroll_vel = 0;
-				};
-			repaint_1 = true;
-			isScrolling = true;
-			//
-			if (scroll_prev != scroll) brw.scrollbar.updateScrollbar();
-		}
-		else {
-			if (isScrolling) {
-				if (scroll_ < 1) scroll_ = 0;
+				if (scroll !== scroll_prev) scroll_vel = fbSpringKick(scroll_, scroll, omega);
+				var spring_ = fbSpringStep(scroll_, scroll, scroll_vel, omega, dt_ / 1000);
+				scroll_ = spring_.position;
+				scroll_vel = spring_.velocity;
+				repaint_1 = true;
+				isScrolling = !spring_.done;
+				// 每帧更新滑块：滑块使用实际位置 scroll_（见 JScomponents.setCursorY）。
+				brw.scrollbar.updateScrollbar();
+			}
+			else if (isScrolling) {
 				isScrolling = false;
 				repaint_1 = true;
 			};
-		};
 
 		if (repaint_1) {
 			if (brw.rows.length > 0) brw.getlimits();
@@ -871,6 +864,12 @@ function on_key_down(vkey) {
 };
 
 //=================================================// Playlist Callbacks
+function on_metadb_changed(handles, fromhook) {
+	if (!brw) return;
+	clearCachedTitleFormats(brw.rows);
+	brw.repaint();
+};
+
 function on_playback_new_track(metadb) {
 	if(plman.PlayingPlaylist == pidx) brw.repaint();
 };

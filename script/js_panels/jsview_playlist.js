@@ -1,4 +1,4 @@
-// foobox https://github.com/dream7180
+﻿// foobox https://github.com/dream7180
 window.DefinePanel('simple js playlist viewer', {author: 'dreamawake'});
 include(fb.ProfilePath + 'foobox\\js_common\\getconfig.js');
 include(fb.ProfilePath + 'foobox\\js_common\\common.js');
@@ -79,10 +79,8 @@ var ppt = {
 	defaultRowHeight: cfg_map.LineHeight,
 	rowHeight: 0,
 	rowScrollStep: cfg_map.ScrollStep,
-	// 平滑滚动：临界阻尼二阶弹簧的时间常数（ms）。滚轮/翻页用 100ms 形成先加速后减速的长尾，
-	// 拖拽时改用 28ms 跟手；refreshRate 请求 4ms，并用 Date.now() 实测帧间隔（钳制 1~20ms），
-	// 因此即使定时器实际粒度大于 4ms 也不会出现段落感
-	scrollTau: 100,
+	// 平滑滚动的跟手范围：滚轮/翻页时间常数 50ms，拖拽用 28ms；解析解支持任意真实帧间隔
+	scrollTau: 50,
 	refreshRate: 4,
 	headerBarHeight: 28,
 	showGrid: window.GetProperty("_PROPERTY: Show Grid", true),
@@ -462,6 +460,7 @@ var oBrowser = function(name) {
 	this.g_time = window.SetInterval(function() {
 		if (!window.IsVisible) {
 			window_visible = false;
+			scroll_last_tick = 0;
 			return;
 		};
 
@@ -485,31 +484,23 @@ var oBrowser = function(name) {
 		var now_ = Date.now();
 		var dt_ = scroll_last_tick ? now_ - scroll_last_tick : ppt.refreshRate;
 		scroll_last_tick = now_;
-		if (dt_ < 1) dt_ = 1; else if (dt_ > 20) dt_ = 20;
+		if (dt_ < 1) dt_ = 1; else if (dt_ > 100) dt_ = 100;
 		scroll = check_scroll(scroll);
-		if (Math.abs(scroll - scroll_) >= 0.35 || Math.abs(scroll_vel) > 1) {
-			// 临界阻尼二阶弹簧：速度连续，先加速后减速，无过冲；连续滚轮时速度不跳变
-			var diff_ = scroll - scroll_;
+		if (Math.abs(scroll - scroll_) >= 0.001 || Math.abs(scroll_vel) >= 0.001) {
+			// 临界阻尼弹簧解析解：任意帧间隔下结果一致；越过目标时吸附，不产生回弹。
 			var omega = 1000 / (cTouch.down ? 28 : ppt.scrollTau);
-			var dt_s = dt_ / 1000;
-			scroll_vel += (omega * omega * diff_ - 2 * omega * scroll_vel) * dt_s;
-			scroll_ += scroll_vel * dt_s;
-			// 穿过目标，或剩余 <0.35px 且速度很低时吸附，避免尾部爬行
-			if ((diff_ > 0 && scroll_ > scroll) || (diff_ < 0 && scroll_ < scroll) ||
-				(Math.abs(scroll - scroll_) < 0.35 && Math.abs(scroll_vel) < 25)) {
-				scroll_ = scroll; scroll_vel = 0;
-			};
+			if (scroll !== scroll_prev) scroll_vel = fbSpringKick(scroll_, scroll, omega);
+			var spring_ = fbSpringStep(scroll_, scroll, scroll_vel, omega, dt_ / 1000);
+			scroll_ = spring_.position;
+			scroll_vel = spring_.velocity;
 			repaint_1 = true;
-			isScrolling = true;
+			isScrolling = !spring_.done;
 			// 每帧更新滑块：滑块用实际位置 scroll_（见 JScomponents.setCursorY），与内容同步平滑
 			brw.scrollbar.updateScrollbar();
 		}
-		else {
-			if (isScrolling) {
-				if (scroll_ < 1) scroll_ = 0;
-				isScrolling = false;
-				repaint_1 = true;
-			};
+		else if (isScrolling) {
+			isScrolling = false;
+			repaint_1 = true;
 		};
 
 		if (repaint_1) {
